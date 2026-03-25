@@ -42,8 +42,12 @@ export function buildMinimalConnectedByEndpoint(
   usePsk: boolean,
   generatePsk: () => string,
 ): LinkData[] {
-  const endpoints = nodes.filter((node) => Boolean(node.endpoint?.trim()));
-  const nonEndpoints = nodes.filter((node) => !node.endpoint?.trim());
+  const endpoints = nodes.filter((node) =>
+    Boolean(node.endpoint?.trim() && !node.isExternal),
+  );
+  const nonEndpoints = nodes.filter(
+    (node) => !node.endpoint?.trim() || node.isExternal,
+  );
 
   if (endpoints.length === 0) {
     return [];
