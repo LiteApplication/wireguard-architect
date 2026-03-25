@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import nacl from 'tweetnacl'
 import { getReachableSubnets, findShortestPath } from './utils/routing'
 import { compressIpList } from './utils/ipUtils'
-import { buildFullyConnectedByEndpoint, buildMinimalConnectedByEndpoint } from './utils/topology'
+import { buildFullyConnectedByEndpoint, buildMinimalConnectedByEndpoint, buildNoConnection } from './utils/topology'
 import { decryptSnapshot, encryptSnapshot } from './utils/secureData'
 import { appendBackupSnapshot } from './utils/backupStorage'
 import { deleteSchemaById, loadSavedSchemas, upsertSchema } from './utils/schemaStorage'
@@ -573,6 +573,12 @@ function minimalConnectNodes(): void {
   }
   draw()
   showToast('Minimal connectivity graph generated')
+}
+
+function clearAllLinks(): void {
+  links.value = buildNoConnection(nodes.value, links.value, globalSettings.usePsk, generatePsk) // returns []
+  draw()
+  showToast('All links cleared')
 }
 
 function getAutoIp(nodeId: string): string {
@@ -1186,6 +1192,7 @@ onBeforeUnmount(() => {
       @fully-connect="fullyConnectNodes"
       @import-data="triggerImportData"
       @minimal-connect="minimalConnectNodes"
+      @clear-links="clearAllLinks"
       @open-schema-library="showSchemaLibrary = true"
       @toggle-global="toggleGlobalSettings"
       @reset-data="resetAllData"

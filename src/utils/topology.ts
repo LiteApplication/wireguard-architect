@@ -101,3 +101,12 @@ export function buildMinimalConnectedByEndpoint(
 
   return rebuiltLinks;
 }
+
+export function buildNoConnection(
+  _: NodeData[],
+  __: LinkData[],
+  ___: boolean,
+  ____: () => string,
+): LinkData[] {
+  return [];
+}

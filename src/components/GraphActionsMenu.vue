@@ -4,6 +4,7 @@ import { ref } from 'vue'
 const emit = defineEmits<{
   (event: 'fully-connect'): void
   (event: 'minimal-connect'): void
+  (event: 'clear-links'): void
   (event: 'apply-preset', preset: 'client-server' | 'internet-hub' | 'multi-subnet'): void
 }>()
 
@@ -42,6 +43,11 @@ function applyPreset(preset: 'client-server' | 'internet-hub' | 'multi-subnet'):
         class="mt-1 block w-full rounded px-2 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
         @click="emitAndClose(() => emit('minimal-connect'))">
         Minimal Connect (low hops)
+      </button>
+      <button type="button"
+        class="mt-1 block w-full rounded px-2 py-1.5 text-left text-xs text-slate-700 transition hover:bg-slate-100"
+        @click="emitAndClose(() => emit('clear-links'))">
+        Clear Links
       </button>
       <div class="my-1 border-t border-slate-100"></div>
       <p class="px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Presets</p>

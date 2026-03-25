@@ -23,6 +23,7 @@ import WorkspaceActionsMenu from './WorkspaceActionsMenu.vue'
         <GraphActionsMenu
           @fully-connect="$emit('fully-connect')"
           @minimal-connect="$emit('minimal-connect')"
+          @clear-links="$emit('clear-links')"
           @apply-preset="$emit('apply-preset', $event)"
         />
         <WorkspaceActionsMenu
