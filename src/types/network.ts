@@ -7,7 +7,7 @@ export interface NodeData {
   endpoint: string;
   subnets: string;
   listenPort: number;
-  keepalive: string;
+  keepalive: number;
   privateKey: string;
   publicKey: string;
   isExternal?: boolean;

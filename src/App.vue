@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import nacl from 'tweetnacl'
 import { getReachableSubnets, findShortestPath } from './utils/routing'
-import { compressIpList } from './utils/ipUtils'
+import { generateWgConfig, getAutoIp as _getAutoIp } from './utils/wgConfig'
 import { buildFullyConnectedByEndpoint, buildMinimalConnectedByEndpoint, buildNoConnection } from './utils/topology'
 import { decryptSnapshot, encryptSnapshot } from './utils/secureData'
 import { appendBackupSnapshot } from './utils/backupStorage'
@@ -15,6 +15,7 @@ import NodeConfigPanel from './components/NodeConfigPanel.vue'
 import SchemaManagerModal from './components/SchemaManagerModal.vue'
 import PasswordPromptModal from './components/PasswordPromptModal.vue'
 import ToastNotification from './components/ToastNotification.vue'
+import QrCodeModal from './components/QrCodeModal.vue'
 
 const STORAGE_KEY = 'wg_architect_data'
 
@@ -41,6 +42,7 @@ const showGlobalPanel = ref(false)
 const showSchemaLibrary = ref(false)
 const savedSchemas = ref<SavedSchema[]>([])
 const toast = reactive({ visible: false, message: '' })
+const showQrModal = ref(false)
 
 const mousePos = reactive({ x: 0, y: 0 })
 const pan = reactive({ x: 0, y: 0 })
@@ -64,45 +66,26 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined
 const selectedNode = computed<NodeData | null>(() => nodes.value.find((node) => node.id === selectedNodeId.value) || null)
 
 const selectedNodeConfig = computed(() => {
-  if (!selectedNode.value) {
-    return ''
-  }
+  if (!selectedNode.value) return ''
+  return generateWgConfig({
+    node: selectedNode.value,
+    nodes: nodes.value,
+    links: links.value,
+    settings: globalSettings,
+    includeComments: true,
+  })
+})
 
-  const myNode = selectedNode.value
-  const myIp = myNode.address || getAutoIp(myNode.id)
-  const myKeepalive = myNode.keepalive || globalSettings.keepalive
-
-  let config = '[Interface]\n'
-  config += `PrivateKey = ${myNode.isExternal ? 'XXX' : myNode.privateKey}\n`
-  config += `Address = ${myIp}${myIp.includes('/') ? '' : '/32'}\n`
-  if (globalSettings.dns) {
-    config += `DNS = ${globalSettings.dns}\n`
-  }
-  config += `ListenPort = ${myNode.listenPort}\n\n`
-
-  const myLinks = links.value.filter((link) => link.a === myNode.id || link.b === myNode.id)
-  for (const link of myLinks) {
-    const peerId = link.a === myNode.id ? link.b : link.a
-    const peerNode = nodes.value.find((node) => node.id === peerId)
-    if (!peerNode) {
-      continue
-    }
-
-    const allowed = compressIpList(getReachableSubnetsForNode(myNode.id, peerId))
-    config += `# Peer: ${peerNode.name}\n`
-    config += '[Peer]\n'
-    config += `PublicKey = ${peerNode.publicKey}\n`
-    if (link.psk) {
-      config += `PresharedKey = ${link.psk}\n`
-    }
-    config += `AllowedIPs = ${allowed.join(', ')}\n`
-    if (peerNode.endpoint) {
-      config += `Endpoint = ${peerNode.endpoint}\n`
-    }
-    config += `PersistentKeepalive = ${myKeepalive}\n\n`
-  }
-
-  return config
+/** Same config but without comments — used for QR code (smaller payload). */
+const selectedNodeConfigNoComments = computed(() => {
+  if (!selectedNode.value) return ''
+  return generateWgConfig({
+    node: selectedNode.value,
+    nodes: nodes.value,
+    links: links.value,
+    settings: globalSettings,
+    includeComments: false,
+  })
 })
 
 const resolvedDns = computed(() => {
@@ -477,7 +460,7 @@ function addNode() {
     endpoint: '',
     subnets: '',
     listenPort: 51820,
-    keepalive: '',
+    keepalive: -1,
     ...generateKeyPair(),
   })
 
@@ -501,7 +484,7 @@ function addPresetNode(
     endpoint,
     subnets,
     listenPort,
-    keepalive: '',
+    keepalive: -1,
     ...generateKeyPair(),
   }
 }
@@ -582,13 +565,7 @@ function clearAllLinks(): void {
 }
 
 function getAutoIp(nodeId: string): string {
-  const index = nodes.value.findIndex((node) => node.id === nodeId)
-  if (index < 0) {
-    return '10.0.0.1'
-  }
-
-  const subnetPrefix = globalSettings.subnet.split('/')[0].split('.').slice(0, 3).join('.')
-  return `${subnetPrefix}.${index + 1}`
+  return _getAutoIp(nodeId, nodes.value, globalSettings.subnet)
 }
 
 async function resolveHostname(hostname: string): Promise<void> {
@@ -731,6 +708,13 @@ function copyConfig() {
   copyRaw(selectedNodeConfig.value, 'Config copied!')
 }
 
+function openQrModal() {
+  if (!selectedNodeConfig.value) {
+    return
+  }
+  showQrModal.value = true
+}
+
 function copyLinuxCommand() {
   if (!selectedNodeConfig.value) {
     return
@@ -869,11 +853,11 @@ function draw(): void {
     ctx.shadowColor = isSelected ? 'rgba(37, 99, 235, 0.4)' : 'rgba(0, 0, 0, 0.1)'
     ctx.beginPath()
     ctx.arc(node.x, node.y, 24, 0, Math.PI * 2)
-    
+
     // Fill color
     ctx.fillStyle = isSelected ? '#2563eb' : isExternal ? '#f3f4f6' : hasEndpoint ? '#dcfce7' : '#fff7ed'
     ctx.fill()
-    
+
     // Border color and style
     ctx.strokeStyle = isSelected ? '#1d4ed8' : isExternal ? '#6b7280' : hasEndpoint ? '#16a34a' : '#f97316'
     ctx.lineWidth = 2
@@ -902,7 +886,7 @@ function draw(): void {
     ctx.font = '9px monospace'
     ctx.fillText(node.address || getAutoIp(node.id), node.x, node.y + 52)
   }
-  
+
   ctx.restore()
 }
 
@@ -923,15 +907,15 @@ function distanceToLineSegment(px: number, py: number, x1: number, y1: number, x
   const dx = x2 - x1
   const dy = y2 - y1
   const lengthSq = dx * dx + dy * dy
-  
+
   if (lengthSq === 0) return Math.hypot(px - x1, py - y1)
-  
+
   let t = ((px - x1) * dx + (py - y1) * dy) / lengthSq
   t = Math.max(0, Math.min(1, t))
-  
+
   const closestX = x1 + t * dx
   const closestY = y1 + t * dy
-  
+
   return Math.hypot(px - closestX, py - closestY)
 }
 
@@ -940,7 +924,7 @@ function linkAtPosition(x: number, y: number) {
     const nodeA = nodes.value.find((n) => n.id === link.a)
     const nodeB = nodes.value.find((n) => n.id === link.b)
     if (!nodeA || !nodeB) continue
-    
+
     if (distanceToLineSegment(x, y, nodeA.x, nodeA.y, nodeB.x, nodeB.y) < 10) {
       return link
     }
@@ -956,9 +940,9 @@ function onCanvasMouseDown(event: MouseEvent): void {
 
   if (!node) {
     const link = linkAtPosition(x, y)
-    if (event.button === 2) return; 
-    
-    
+    if (event.button === 2) return;
+
+
     if (link && globalSettings.usePsk) {
       // Prompt for setting/changing the link's PSK
       const newPsk = window.prompt('Set preshared key (leave empty to remove):', link.psk || '')
@@ -992,11 +976,11 @@ function onWindowMouseMove(event: MouseEvent): void {
   if (isPanning.value) {
     pan.x += event.movementX
     pan.y += event.movementY
-    
+
     const { x, y } = canvasPointFromEvent(event)
     mousePos.x = x
     mousePos.y = y
-    
+
     draw()
     return
   }
@@ -1051,7 +1035,7 @@ function onWindowMouseUp(): void {
 function onCanvasContextMenu(event: MouseEvent) {
   event.preventDefault()
   const point = canvasPointFromEvent(event)
-  
+
   // Check if a node was right-clicked
   const node = nodeAtPosition(point.x, point.y)
   if (node) {
@@ -1064,10 +1048,10 @@ function onCanvasContextMenu(event: MouseEvent) {
     draw()
     return
   }
-  
+
   // Check if a link was right-clicked
   const link = linkAtPosition(point.x, point.y)
-  if (link) {    
+  if (link) {
     // Remove this link
     links.value = links.value.filter((l) => l !== link)
     saveData()
@@ -1093,11 +1077,11 @@ function onKeyUp(event: KeyboardEvent): void {
 function onWheel(event: WheelEvent): void {
   pan.x -= event.deltaX
   pan.y -= event.deltaY
-  
+
   const { x, y } = canvasPointFromEvent(event as MouseEvent)
   mousePos.x = x
   mousePos.y = y
-  
+
   draw()
 }
 
@@ -1185,40 +1169,22 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex min-h-screen max-h-screen flex-col overflow-hidden bg-slate-50 text-slate-900">
-    <HeaderBar
-      @add-node="addNode"
-      @apply-preset="applyPreset"
-      @export-data="exportEncryptedData"
-      @fully-connect="fullyConnectNodes"
-      @import-data="triggerImportData"
-      @minimal-connect="minimalConnectNodes"
-      @clear-links="clearAllLinks"
-      @open-schema-library="showSchemaLibrary = true"
-      @toggle-global="toggleGlobalSettings"
-      @reset-data="resetAllData"
-    />
+    <HeaderBar @add-node="addNode" @apply-preset="applyPreset" @export-data="exportEncryptedData"
+      @fully-connect="fullyConnectNodes" @import-data="triggerImportData" @minimal-connect="minimalConnectNodes"
+      @clear-links="clearAllLinks" @open-schema-library="showSchemaLibrary = true" @toggle-global="toggleGlobalSettings"
+      @reset-data="resetAllData" />
 
-    <input
-      ref="importFileRef"
-      type="file"
-      accept=".json,.wgae,application/json"
-      class="hidden"
-      @change="importFromFile"
-    />
+    <input ref="importFileRef" type="file" accept=".json,.wgae,application/json" class="hidden"
+      @change="importFromFile" />
 
     <main class="relative flex flex-1 overflow-hidden">
       <div ref="containerRef" class="relative flex-1 w-full overflow-hidden bg-slate-100">
-        <canvas
-          ref="canvasRef"
-          tabindex="0"
-          class="h-full w-full touch-none outline-none position-absolute"
-          @mousedown="onCanvasMouseDown"
-          @contextmenu="onCanvasContextMenu"
-          @wheel.prevent="onWheel"
-        ></canvas>
+        <canvas ref="canvasRef" tabindex="0" class="h-full w-full touch-none outline-none position-absolute"
+          @mousedown="onCanvasMouseDown" @contextmenu="onCanvasContextMenu" @wheel.prevent="onWheel"></canvas>
 
         <div class="pointer-events-none absolute bottom-6 left-6 hidden gap-4 lg:flex">
-          <div class="rounded-lg border border-slate-200 bg-white/90 p-3 text-[10px] leading-relaxed text-slate-500 shadow-sm backdrop-blur">
+          <div
+            class="rounded-lg border border-slate-200 bg-white/90 p-3 text-[10px] leading-relaxed text-slate-500 shadow-sm backdrop-blur">
             <p class="mb-1 font-bold text-slate-700">CONTROLS</p>
             <p><b>Drag Space:</b> Pan graph</p>
             <p><b>Scroll:</b> Pan graph</p>
@@ -1227,61 +1193,48 @@ onBeforeUnmount(() => {
             <p><b>Click:</b> Configure Node</p>
             <p><b>Right Click:</b> Delete node/link</p>
           </div>
-          <div class="rounded-lg border border-slate-200 bg-white/90 p-3 text-[10px] leading-relaxed text-slate-500 shadow-sm backdrop-blur">
+          <div
+            class="rounded-lg border border-slate-200 bg-white/90 p-3 text-[10px] leading-relaxed text-slate-500 shadow-sm backdrop-blur">
             <p class="mb-1 font-bold text-slate-700">LEGEND</p>
-            <div class="flex items-center gap-2"><div class="h-0.5 w-3 bg-slate-400"></div> Peer Connection</div>
-            <div class="flex items-center gap-2"><div class="h-0.5 w-3 bg-red-500"></div> No Public Endpoints (NAT Issue)</div>
-            <div class="mt-1 flex items-center gap-2"><div class="h-2 w-2 rounded-full bg-green-600"></div> Node has endpoint</div>
-            <div class="flex items-center gap-2"><div class="h-2 w-2 rounded-full bg-orange-500"></div> Node has no endpoint</div>
+            <div class="flex items-center gap-2">
+              <div class="h-0.5 w-3 bg-slate-400"></div> Peer Connection
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="h-0.5 w-3 bg-red-500"></div> No Public Endpoints (NAT Issue)
+            </div>
+            <div class="mt-1 flex items-center gap-2">
+              <div class="h-2 w-2 rounded-full bg-green-600"></div> Node has endpoint
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="h-2 w-2 rounded-full bg-orange-500"></div> Node has no endpoint
+            </div>
           </div>
         </div>
       </div>
 
       <div class="absolute inset-0 pointer-events-none overflow-hidden">
-        <GlobalSettingsPanel
-          :open="showGlobalPanel"
-          :settings="globalSettings"
+        <GlobalSettingsPanel :open="showGlobalPanel" :settings="globalSettings"
           class="absolute inset-y-12 right-0 h-auto max-h-[calc(100vh-3rem)] pointer-events-auto md:w-80 rounded-l-lg border border-slate-200 bg-white shadow-lg"
-          @close="showGlobalPanel = false"
-          @update="updateGlobalSetting"
-        />
+          @close="showGlobalPanel = false" @update="updateGlobalSetting" />
 
-        <NodeConfigPanel
-          v-if="selectedNode"
-          :node="selectedNode"
-          :config-text="selectedNodeConfig"
-          :nft-config-text="nftablesConfigText"
-          :sysctl-config-text="sysctlConfigText"
-          :needs-forwarding="nodeNeedsForwarding"
-          :resolved-dns="resolvedDns"
+        <NodeConfigPanel v-if="selectedNode" :node="selectedNode" :config-text="selectedNodeConfig"
+          :nft-config-text="nftablesConfigText" :sysctl-config-text="sysctlConfigText"
+          :needs-forwarding="nodeNeedsForwarding" :resolved-dns="resolvedDns"
           class="absolute inset-y-12 right-0 h-auto max-h-[calc(100vh-3rem)] pointer-events-auto md:w-[450px] rounded-l-lg border border-slate-200 bg-white shadow-lg"
-          @close="closeNodePanel"
-          @regenerate-keys="regenerateNodeKeys"
-          @update-field="updateSelectedNodeField"
-          @download-config="downloadConfig"
-          @copy-config="copyConfig"
-          @copy-linux-command="copyLinuxCommand"
-        />
+          @close="closeNodePanel" @regenerate-keys="regenerateNodeKeys" @update-field="updateSelectedNodeField"
+          @download-config="downloadConfig" @copy-config="copyConfig" @copy-linux-command="copyLinuxCommand"
+          @show-qr="openQrModal" />
 
-        <SchemaManagerModal
-          :open="showSchemaLibrary"
-          :schemas="savedSchemas"
-          @close="showSchemaLibrary = false"
-          @save-schema="saveNamedSchema"
-          @load-schema="loadNamedSchema"
-          @delete-schema="deleteNamedSchema"
-        />
+        <SchemaManagerModal :open="showSchemaLibrary" :schemas="savedSchemas" @close="showSchemaLibrary = false"
+          @save-schema="saveNamedSchema" @load-schema="loadNamedSchema" @delete-schema="deleteNamedSchema" />
 
-        <PasswordPromptModal
-          :open="passwordDialog.open"
-          :title="passwordDialog.title"
-          :description="passwordDialog.description"
-          :confirm-label="passwordDialog.confirmLabel"
-          :require-confirmation="passwordDialog.requireConfirmation"
-          :min-length="passwordDialog.minLength"
-          @close="onPasswordDialogClose"
-          @submit="onPasswordDialogSubmit"
-        />
+        <QrCodeModal :open="showQrModal" :config-text="selectedNodeConfigNoComments"
+          :node-name="selectedNode?.name ?? ''" class="pointer-events-auto" @close="showQrModal = false" />
+
+        <PasswordPromptModal :open="passwordDialog.open" :title="passwordDialog.title"
+          :description="passwordDialog.description" :confirm-label="passwordDialog.confirmLabel"
+          :require-confirmation="passwordDialog.requireConfirmation" :min-length="passwordDialog.minLength"
+          @close="onPasswordDialogClose" @submit="onPasswordDialogSubmit" />
       </div>
     </main>
 

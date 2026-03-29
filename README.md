@@ -14,6 +14,7 @@ The tool is designed to be simple and intuitive. You draw you network, set the I
 - Generate Wireguard configuration files for each node in your network.
 - Generate nftables rules for each "server" node in your network.
 - Generate sysctl configuration for each "server" node in your network.
+- Generate a QR code for each "client" node in your network.
 - Export your network an encrypted JSON file that can be imported later or shared with others (password protected).
 
 > Warning: The private keys are stored unencrypted in the browser's local storage while the design is open. If you want to remove them, just create a blank project (using the templates) after exporting.
